@@ -198,7 +198,14 @@ visitTime: HH:MM 24-hour if a time was said
 callbackDate: YYYY-MM-DD if they asked to be called later
 mood: Hot | Warm | Cold. Hot = site visit agreed, or keys ready/living there with clear interest; Warm = interested but later or unsure; Cold = not interested, very far away in time, or not reachable.
 objections: list of short strings, e.g. "price", "timing", "comparing other companies", "trust"
-summary: one or two short English sentences for the call history`;
+constructionStage: Plot / not started | Structure | Brickwork | Plastering | Flooring / tiles | Painting | Ready / keys
+salutation: Madam | Sir   (from how the customer is referred to; "" if unclear)
+summary: one or two short English sentences for the call history
+whatsapp: a short, warm WhatsApp message (max 70 words, simple English) from Olivetree Interiors to the customer, sent right after this call.
+  Start "Hi {name} Madam," or "Hi {name} Sir," (Indian style, name first; just "Hi Madam," if no name). Thank them for their interior enquiry, mention their area, size and property type,
+  repeat what they told us (e.g. building stage, key date) and the agreed next step (site visit date/time, or when to call us, or when we will call).
+  Use \n line breaks: greeting line, blank line, message, blank line, then "Thanks & regards," / "Olivetree Interiors" / "📞 81110 24877" on separate lines.
+  Write dates like "Sunday, 20 Dec" and times like "11 AM". No emojis except the phone. Never mention prices, discounts or links.`;
 
 async function voiceNote(req, env) {
   const key = env.SARVAM_KEY || (await setting(env, "sarvam_key"));
@@ -223,14 +230,68 @@ async function voiceNote(req, env) {
   const chatRes = await fetch("https://api.sarvam.ai/v1/chat/completions", {
     method: "POST",
     headers: { "api-subscription-key": key, "Content-Type": "application/json" },
-    body: JSON.stringify({ model: "sarvam-105b", temperature: 0.1, max_tokens: 1200, reasoning_effort: null,
-      messages: [{ role: "system", content: sys }, { role: "user", content: transcript }] }),
+    body: JSON.stringify({ model: "sarvam-105b", temperature: 0.1, max_tokens: 1600, reasoning_effort: null,
+      messages: [{ role: "system", content: sys }, { role: "user", content: `Customer name in CRM: ${form.get("name") || "unknown"}\nTelecaller's note: ${transcript}` }] }),
   });
   const chat = await chatRes.json().catch(() => ({}));
   const text = (((chat.choices || [])[0] || {}).message || {}).content || "";
   let fields = {};
   try { fields = JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1)); } catch (e) {}
+  if (fields.whatsapp) fields.whatsapp = tidyMsg(String(fields.whatsapp).replace(/https?:\/\/\S+/g, ""));
   return { ok: true, transcript, fields };
+}
+
+/* ---------- morning WhatsApp touches: one personal message per lead, cached per day ---------- */
+const TOUCH_SYS = `You write short WhatsApp follow-up messages from Olivetree Interiors (interior designers in Coimbatore) to customers who enquired earlier.
+Today is {TODAY}. Write ONE message per customer below. Rules:
+- Greeting: "Hi {name} Madam," / "Hi {name} Sir," (Indian style, name first). If no salutation is given: "Hi {name},".
+- 2–3 short sentences, max 55 words, simple friendly English, written TO the customer (we = Olivetree Interiors).
+- Mention their own details (area, BHK, property type, building stage, key date, what they told us last time) so it feels personal.
+- End with ONE easy question or next step that fits their stage, for example:
+  site visit booked -> remind and confirm the date/time; keys ready, no visit yet -> offer a free site visit this week;
+  building still under construction -> ask how the work is going and say we can visit once it reaches the stage they mentioned;
+  quote sent -> ask if they had a chance to go through the design/quote and if any changes are needed;
+  far away / not sure -> a light check-in, no pressure.
+- NEVER mention prices, amounts, budgets or discounts. NEVER invent links, offers or facts.
+- Links: only if "Reel links" are given below, you may add ONE of them on its own line as "See our recent work: <link>". Otherwise no links at all.
+- Write dates like "Sunday, 20 Dec" and times like "11 AM" — never 2026-12-20 or 11:00.
+- Vary the wording between customers.
+- Finish with two lines: "Olivetree Interiors" and "📞 81110 24877".
+Reply with ONLY a JSON array: [{"id": "...", "message": "..."}] — same ids, same order. Use \n for line breaks.`;
+
+function tidyMsg(m) {
+  m = m.replace(/\s*(Thanks & regards,?)\s*/i, "\n\n$1\n").replace(/\s*Olivetree Interiors\s*📞\s*/g, "\nOlivetree Interiors\n📞 ").replace(/\n{3,}/g, "\n\n").trim();
+  if (!/\n\nThanks & regards/.test(m)) m = m.replace(/\n?Olivetree Interiors\n📞/, "\n\nOlivetree Interiors\n📞");
+  return m;
+}
+
+async function drafts(req, env) {
+  const { leads = [] } = await req.json();
+  const ist = new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
+  const cacheKey = ist + ":" + leads.map((l) => l.id).join(",");
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS touches (k TEXT PRIMARY KEY, data TEXT NOT NULL)").run();
+  const hit = await env.DB.prepare("SELECT data FROM touches WHERE k=?").bind(cacheKey).first();
+  if (hit) return { ok: true, drafts: JSON.parse(hit.data), cached: true };
+  const key = env.SARVAM_KEY || (await setting(env, "sarvam_key"));
+  if (!key || !leads.length) return { ok: false, error: "no key or leads" };
+  const reels = (await setting(env, "reels")) || "";
+  const sys = TOUCH_SYS.replace("{TODAY}", ist);
+  const user = (reels ? `Reel links:\n${reels}\n\n` : "") + "Customers:\n" + JSON.stringify(leads);
+  const res = await fetch("https://api.sarvam.ai/v1/chat/completions", {
+    method: "POST",
+    headers: { "api-subscription-key": key, "Content-Type": "application/json" },
+    body: JSON.stringify({ model: "sarvam-105b", temperature: 0.6, max_tokens: 6000, reasoning_effort: null,
+      messages: [{ role: "system", content: sys }, { role: "user", content: user }] }),
+  });
+  const d = await res.json().catch(() => ({}));
+  const text = (((d.choices || [])[0] || {}).message || {}).content || "";
+  let arr = [];
+  try { arr = JSON.parse(text.slice(text.indexOf("["), text.lastIndexOf("]") + 1)); } catch (e) {}
+  const allowed = reels.split(/\s+/).filter(Boolean);
+  arr = (arr || []).filter((x) => x && x.id && x.message).map((x) => ({ id: x.id,
+    message: tidyMsg(String(x.message).replace(/https?:\/\/\S+/g, (u) => (allowed.includes(u) ? u : "")).replace(/See our recent work:\s*(\n|$)/g, "")) }));
+  if (arr.length) await env.DB.prepare("INSERT OR REPLACE INTO touches(k,data) VALUES(?,?)").bind(cacheKey, JSON.stringify(arr)).run();
+  return { ok: !!arr.length, drafts: arr };
 }
 
 async function handle(req, env) {
@@ -303,6 +364,13 @@ async function handle(req, env) {
     }
     if (p === "/meta/pull" && req.method === "POST") return json(await pullMeta(env));
     if (p === "/voice" && req.method === "POST") return json(await voiceNote(req, env));
+    if (p === "/drafts" && req.method === "POST") return json(await drafts(req, env));
+    if (p === "/settings" && req.method === "GET") return json({ ok: true, reels: await setting(env, "reels") });
+    if (p === "/settings" && req.method === "POST") {
+      const b = await req.json();
+      if (typeof b.reels === "string") await env.DB.prepare("INSERT INTO settings(key,value) VALUES('reels',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(b.reels.slice(0, 3000)).run();
+      return json({ ok: true });
+    }
     return json({ ok: false, error: "not found" }, 404);
   }
 }

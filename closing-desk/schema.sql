@@ -17,3 +17,7 @@ CREATE TABLE IF NOT EXISTS settings (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS touches (
+  k    TEXT PRIMARY KEY,
+  data TEXT NOT NULL
+);
