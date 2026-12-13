@@ -18,9 +18,9 @@ export default {
 
   async scheduled(controller, env, ctx) {
     const task = (async () => {
-      // Cloudflare Cron starts once per minute. Run immediately, then five
-      // additional checks 10 seconds apart so the fallback latency is ~10s.
-      for (let i = 0; i < 6; i++) {
+      // Cloudflare Cron starts once per minute. Run once per minute (was every 10s, which
+      // used up the D1 free daily read limit).
+      for (let i = 0; i < 1; i++) {
         if (i > 0) await scheduler.wait(10000);
         try {
           await runPollCycle(controller, env);
