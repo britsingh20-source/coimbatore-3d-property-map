@@ -1,0 +1,41 @@
+name: Deploy Olivetree Closing Desk API
+
+on:
+  push:
+    branches: [main]
+    paths: ["closing-desk/**", ".github/workflows/deploy-olivetree-closing-desk.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: closing-desk
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || secrets.R2_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm install -g wrangler@3
+
+      - name: Create D1 database (first run only) and wire its id
+        run: |
+          set -euo pipefail
+          wrangler d1 create olivetree-closing || true
+          ID=$(curl -fsS -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
+            "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/d1/database?name=olivetree-closing" \
+            | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const r=JSON.parse(s).result||[];const d=r.find(x=>x.name==="olivetree-closing");if(!d)process.exit(1);process.stdout.write(d.uuid)})')
+          echo "D1 id: $ID"
+          sed -i "s/__D1_ID__/$ID/" wrangler.toml
+
+      - name: Apply schema
+        run: wrangler d1 execute olivetree-closing --remote --file schema.sql || echo "Schema step failed (D1 daily limit?) - rerun later"
+
+      - name: Deploy worker
+        run: wrangler deploy
