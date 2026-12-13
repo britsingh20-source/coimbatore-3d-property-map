@@ -176,6 +176,63 @@ export default {
   },
 };
 
+
+/* ---------- voice note: Sarvam speech-to-text (translate) + Sarvam-105B extraction ---------- */
+const VOICE_SYS = `You fill an interior-design CRM from a telecaller's spoken call note (already translated to English).
+Today is {TODAY} ({WEEKDAY}). Resolve relative days ("Sunday", "tomorrow", "next week") to real dates AFTER today unless they clearly say "today".
+Reply with ONLY one JSON object, no other text. Use exactly these keys. Use "" for anything NOT clearly said — never guess.
+Pick values ONLY from the allowed lists:
+outcome: Interested | Call back later | Site visit fixed | Not interested now | No answer | Switched off / busy | Wrong number
+propertyType: Apartment | Villa | Independent house | Commercial / office
+bhk: 1 BHK | 2 BHK | 3 BHK | 4 BHK+ | Not a home
+handover: Already living | Keys ready | Within 1 month | 1–3 months | 3–6 months | 6+ months / not sure
+scope: Full home | Kitchen + wardrobes | Kitchen only | Wardrobes only | 1–2 items only
+budget: Below 3 L | 3–5 L | 5–8 L | 8–12 L | 12 L+ | Not told
+decision: Decides alone | With spouse | Whole family | Someone else decides
+others: Only us | Talking to 1–2 others | Comparing many
+lostReason: Budget too high | Already gave to someone | Doing it themselves | Plan dropped / postponed | Location too far
+area: Within 12 km | Outside 12 km   (Coimbatore city within ~12 km of Gandhipuram = Within 12 km)
+areaName: area / locality name
+visitDate: YYYY-MM-DD only if a site visit was agreed
+visitTime: HH:MM 24-hour if a time was said
+callbackDate: YYYY-MM-DD if they asked to be called later
+mood: Hot | Warm | Cold. Hot = site visit agreed, or keys ready/living there with clear interest; Warm = interested but later or unsure; Cold = not interested, very far away in time, or not reachable.
+objections: list of short strings, e.g. "price", "timing", "comparing other companies", "trust"
+summary: one or two short English sentences for the call history`;
+
+async function voiceNote(req, env) {
+  const key = env.SARVAM_KEY || (await setting(env, "sarvam_key"));
+  if (!key) return { ok: false, error: "Sarvam key not set" };
+  const form = await req.formData();
+  const audio = form.get("audio");
+  if (!audio || !audio.size) return { ok: false, error: "no audio" };
+  const fd = new FormData();
+  const base = (audio.type || "audio/mp4").split(";")[0].trim();
+  const clean = new Blob([await audio.arrayBuffer()], { type: base });
+  fd.append("file", clean, audio.name || (base.includes("webm") ? "note.webm" : "note.m4a"));
+  fd.append("model", "saaras:v3");
+  fd.append("mode", "translate");
+  const sttRes = await fetch("https://api.sarvam.ai/speech-to-text", { method: "POST", headers: { "api-subscription-key": key }, body: fd });
+  const stt = await sttRes.json().catch(() => ({}));
+  const transcript = stt.transcript || "";
+  if (!transcript) return { ok: false, error: "Could not hear the note. " + JSON.stringify(stt).slice(0, 200) };
+
+  const ist = new Date(Date.now() + 5.5 * 3600e3);
+  const sys = VOICE_SYS.replace("{TODAY}", ist.toISOString().slice(0, 10))
+    .replace("{WEEKDAY}", ist.toLocaleDateString("en-US", { weekday: "long", timeZone: "UTC" }));
+  const chatRes = await fetch("https://api.sarvam.ai/v1/chat/completions", {
+    method: "POST",
+    headers: { "api-subscription-key": key, "Content-Type": "application/json" },
+    body: JSON.stringify({ model: "sarvam-105b", temperature: 0.1, max_tokens: 1200, reasoning_effort: null,
+      messages: [{ role: "system", content: sys }, { role: "user", content: transcript }] }),
+  });
+  const chat = await chatRes.json().catch(() => ({}));
+  const text = (((chat.choices || [])[0] || {}).message || {}).content || "";
+  let fields = {};
+  try { fields = JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1)); } catch (e) {}
+  return { ok: true, transcript, fields };
+}
+
 async function handle(req, env) {
   {
     const url = new URL(req.url);
@@ -245,6 +302,7 @@ async function handle(req, env) {
       return json({ ok: true });
     }
     if (p === "/meta/pull" && req.method === "POST") return json(await pullMeta(env));
+    if (p === "/voice" && req.method === "POST") return json(await voiceNote(req, env));
     return json({ ok: false, error: "not found" }, 404);
   }
 }
