@@ -164,6 +164,20 @@ async function checkPin(req, env) {
 
 export default {
   async fetch(req, env) {
+    try { return await handle(req, env); }
+    catch (e) {
+      const msg = String(e && e.message || e);
+      const limit = /limit|exceeded/i.test(msg);
+      return json({ ok: false, error: limit ? "db_limit" : "server", message: msg.slice(0, 200) }, 503);
+    }
+  },
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(pullMeta(env).catch(() => {}));
+  },
+};
+
+async function handle(req, env) {
+  {
     const url = new URL(req.url);
     const p = url.pathname.replace(/\/+$/, "");
     if (req.method === "OPTIONS") return new Response(null, { headers: CORS });
@@ -232,9 +246,5 @@ export default {
     }
     if (p === "/meta/pull" && req.method === "POST") return json(await pullMeta(env));
     return json({ ok: false, error: "not found" }, 404);
-  },
-
-  async scheduled(event, env, ctx) {
-    ctx.waitUntil(pullMeta(env));
-  },
-};
+  }
+}
