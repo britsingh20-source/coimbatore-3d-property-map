@@ -287,6 +287,11 @@ async function drafts(req, env) {
   const text = (((d.choices || [])[0] || {}).message || {}).content || "";
   let arr = [];
   try { arr = JSON.parse(text.slice(text.indexOf("["), text.lastIndexOf("]") + 1)); } catch (e) {}
+  if (!Array.isArray(arr) || !arr.length) {
+    try { const o = JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1)); arr = Array.isArray(o) ? o : o.messages || o.drafts || (o.id ? [o] : []); } catch (e) {}
+  }
+  if (!Array.isArray(arr)) arr = [];
+  if (!arr.length) return { ok: false, error: "ai_parse", raw: text.slice(0, 300), finish: ((d.choices || [])[0] || {}).finish_reason || d.error };
   const allowed = reels.split(/\s+/).filter(Boolean);
   arr = (arr || []).filter((x) => x && x.id && x.message).map((x) => ({ id: x.id,
     message: tidyMsg(String(x.message).replace(/https?:\/\/\S+/g, (u) => (allowed.includes(u) ? u : "")).replace(/See our recent work:\s*(\n|$)/g, "")) }));
