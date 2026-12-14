@@ -175,6 +175,7 @@ export default {
   async scheduled(event, env, ctx) {
     const m = istParts().min;
     if (m % 30 === 0) ctx.waitUntil(pullMeta(env).catch(() => {}));
+    if (m % 15 === 0) ctx.waitUntil(syncAudience(env).catch(() => {}));
     ctx.waitUntil(runSchedule(env).catch(() => {}));
   },
 };
@@ -392,6 +393,32 @@ async function runSchedule(env, force) {
   }
 }
 
+/* ---------- Meta Custom Audience sync: every new CRM number is added (hashed) to the audience the ads use ---------- */
+async function sha256hex(t) {
+  const b = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(t));
+  return [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, "0")).join("");
+}
+async function syncAudience(env, limit = 200) {
+  const token = env.META_ADS_TOKEN || (await setting(env, "meta_ads_token"));
+  const aud = await setting(env, "meta_audience_id");
+  if (!token || !aud) return { ok: false, error: "meta_ads_token / meta_audience_id not set" };
+  const rows = (await env.DB.prepare("SELECT data FROM leads").all()).results.map((r) => JSON.parse(r.data))
+    .filter((l) => l.phone && l.phone.length === 10 && !l.audienceSynced).slice(0, limit);
+  if (!rows.length) return { ok: true, added: 0 };
+  const data = [];
+  for (const l of rows) data.push([await sha256hex("91" + l.phone)]);
+  const res = await fetch(`https://graph.facebook.com/v21.0/${aud}/users`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ access_token: token, payload: { schema: ["PHONE"], data } }),
+  });
+  const d = await res.json().catch(() => ({}));
+  if (d.error) return { ok: false, error: d.error.message };
+  const at = nowIso();
+  for (const l of rows) { l.audienceSynced = at; await saveLead(env.DB, l); }
+  return { ok: true, added: rows.length, received: d.num_received, invalid: d.num_invalid_entries };
+}
+
 async function handle(req, env) {
   {
     const url = new URL(req.url);
@@ -461,6 +488,12 @@ async function handle(req, env) {
       return json({ ok: true });
     }
     if (p === "/meta/pull" && req.method === "POST") return json(await pullMeta(env));
+    if (p === "/meta/audience" && req.method === "POST") return json(await syncAudience(env));
+    if (p === "/meta/audience" && req.method === "GET") {
+      const aud = await setting(env, "meta_audience_id");
+      const r = (await env.DB.prepare("SELECT data FROM leads").all()).results.map((x) => JSON.parse(x.data));
+      return json({ ok: true, audience: aud, synced: r.filter((l) => l.audienceSynced).length, waiting: r.filter((l) => !l.audienceSynced && l.phone).length });
+    }
     if (p === "/voice" && req.method === "POST") return json(await voiceNote(req, env));
     if (p === "/push/key") return json({ ok: true, key: (JSON.parse((await setting(env, "vapid")) || "{}")).pub || "" });
     if (p === "/push/subscribe" && req.method === "POST") {
