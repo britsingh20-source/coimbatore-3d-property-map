@@ -291,6 +291,7 @@ async function drafts(req, env) {
     try { const o = JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1)); arr = Array.isArray(o) ? o : o.messages || o.drafts || (o.id ? [o] : []); } catch (e) {}
   }
   if (!Array.isArray(arr)) arr = [];
+  if (!arr.length && leads.length === 1 && text.trim() && !text.includes('"id"')) arr = [{ id: leads[0].id, message: text.trim() }];
   if (!arr.length) return { ok: false, error: "ai_parse", raw: text.slice(0, 300), finish: ((d.choices || [])[0] || {}).finish_reason || d.error };
   const allowed = reels.split(/\s+/).filter(Boolean);
   arr = (arr || []).filter((x) => x && x.id && x.message).map((x) => ({ id: x.id,
