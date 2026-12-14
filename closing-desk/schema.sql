@@ -21,3 +21,10 @@ CREATE TABLE IF NOT EXISTS touches (
   k    TEXT PRIMARY KEY,
   data TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS subs (
+  endpoint TEXT PRIMARY KEY,
+  p256dh   TEXT NOT NULL,
+  auth     TEXT NOT NULL,
+  who      TEXT,
+  created  TEXT
+);

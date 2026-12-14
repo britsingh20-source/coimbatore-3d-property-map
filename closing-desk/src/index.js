@@ -1,3 +1,4 @@
+import { sendPush } from "./push.js";
 /**
  * Olivetree Interiors — Closing Desk API (Cloudflare Worker + D1)
  *
@@ -172,7 +173,9 @@ export default {
     }
   },
   async scheduled(event, env, ctx) {
-    ctx.waitUntil(pullMeta(env).catch(() => {}));
+    const m = istParts().min;
+    if (m % 30 === 0) ctx.waitUntil(pullMeta(env).catch(() => {}));
+    ctx.waitUntil(runSchedule(env).catch(() => {}));
   },
 };
 
@@ -300,6 +303,95 @@ async function drafts(req, env) {
   return { ok: !!arr.length, drafts: arr };
 }
 
+/* ---------- calling sessions + push reminders ---------- */
+const SESS = [
+  { k: "M", name: "Morning", s: 11 * 60, e: 12 * 60 + 30, label: "11:00–12:30" },
+  { k: "A", name: "Afternoon", s: 14 * 60 + 30, e: 16 * 60 + 30, label: "2:30–4:30" },
+  { k: "E", name: "Evening", s: 19 * 60 + 15, e: 20 * 60 + 50, label: "7:15–8:50" },
+];
+const CALL_OUTCOMES = ["Interested", "Call back later", "Site visit fixed", "Not interested now", "No answer", "Switched off / busy", "Wrong number"];
+const istParts = (d = new Date()) => { const t = new Date(d.getTime() + 5.5 * 3600e3); return { day: t.toISOString().slice(0, 10), min: t.getUTCHours() * 60 + t.getUTCMinutes() }; };
+const sessIndex = (min) => SESS.findIndex((x) => min >= x.s && min < x.e);
+const sessOrderAt = (min) => { // index of the session this minute belongs to for "already handled" checks (time between sessions counts as the previous one)
+  let i = -1; SESS.forEach((x, j) => { if (min >= x.s) i = j; }); return i; };
+
+function pendingCalls(leads, now) {
+  const cur = sessOrderAt(now.min);
+  return leads.filter((l) => {
+    if (["Won", "Lost"].includes(l.stage)) return false;
+    const due = l.stage === "New" || (l.nextFollowUp && l.nextFollowUp <= now.day);
+    if (!due) return false;
+    if (!l.lastContact) return true;
+    const lc = istParts(new Date(l.lastContact));
+    if (lc.day !== now.day) return true;
+    return sessOrderAt(lc.min) < cur; // tried in an earlier session today (e.g. no answer) -> try again now
+  }).sort((a, b) => (a.stage === "New" ? 0 : 1) - (b.stage === "New" ? 0 : 1) || String(a.nextFollowUp || "").localeCompare(String(b.nextFollowUp || "")));
+}
+function callsDoneToday(leads, day) {
+  let n = 0, visits = 0;
+  for (const l of leads) for (const h of l.history || []) {
+    if (!h.at || !CALL_OUTCOMES.includes(h.outcome)) continue;
+    if (istParts(new Date(h.at)).day !== day) continue;
+    n++; if (h.outcome === "Site visit fixed") visits++;
+  }
+  return { n, visits };
+}
+
+/** Decide what (if anything) to announce at this minute. */
+function sessionEvent(min) {
+  if (min === 7 * 60) return { type: "wa" };
+  for (let i = 0; i < SESS.length; i++) {
+    const x = SESS[i];
+    if (min >= x.s && min < x.e && (min - x.s) % 30 === 0) return { type: min === x.s ? "start" : "nudge", i };
+    if (min === x.e) return { type: i === SESS.length - 1 ? "dayend" : "end", i };
+  }
+  return null;
+}
+
+async function notifyAll(env, data) {
+  const vapid = JSON.parse((await setting(env, "vapid")) || "null");
+  if (!vapid) return { sent: 0, error: "no vapid" };
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS subs (endpoint TEXT PRIMARY KEY, p256dh TEXT NOT NULL, auth TEXT NOT NULL, who TEXT, created TEXT)").run();
+  const subs = (await env.DB.prepare("SELECT * FROM subs").all()).results;
+  let sent = 0; const codes = [];
+  for (const sub of subs) {
+    try {
+      const code = await sendPush(sub, data, vapid); codes.push(code);
+      if (code === 404 || code === 410) await env.DB.prepare("DELETE FROM subs WHERE endpoint=?").bind(sub.endpoint).run();
+      else if (code < 300) sent++;
+    } catch (e) { codes.push(String(e).slice(0, 60)); }
+  }
+  return { sent, codes };
+}
+
+async function runSchedule(env, force) {
+  const now = istParts();
+  const ev = force ? { type: force.type, i: force.i ?? Math.max(0, sessOrderAt(now.min)) } : sessionEvent(now.min);
+  if (!ev) return null;
+  const leads = (await env.DB.prepare("SELECT data FROM leads").all()).results.map((r) => JSON.parse(r.data));
+  const pend = pendingCalls(leads, now);
+  const first = pend[0] ? `${pend[0].name || pend[0].phone}${pend[0].stage === "New" ? " (new lead)" : ""}` : "";
+  const url = "./closing.html";
+  if (ev.type === "wa") {
+    return notifyAll(env, { title: "💬 Morning WhatsApp is ready", body: "Your hot & warm customers are waiting for today's message. Tap to send.", url: url + "#wa", tag: "wa" });
+  }
+  const x = SESS[ev.i];
+  if (ev.type === "start" || ev.type === "nudge") {
+    if (!pend.length) return ev.type === "start" ? notifyAll(env, { title: `📞 ${x.name} session (${x.label})`, body: "No calls pending — great work! Use the time for WhatsApp follow-ups.", url, tag: "sess" }) : null;
+    const t = ev.type === "start" ? `📞 ${x.name} calling session — ${pend.length} calls` : `⏰ ${pend.length} calls still pending (${x.name})`;
+    return notifyAll(env, { title: t, body: `Till ${x.label.split("–")[1]}. Next: ${first}. Tap to start.`, url, tag: "sess" });
+  }
+  if (ev.type === "end") {
+    if (!pend.length) return null;
+    const nx = SESS[ev.i + 1];
+    return notifyAll(env, { title: `⏭ ${pend.length} calls moved to ${nx.name.toLowerCase()} session`, body: `${nx.name} session starts at ${nx.label.split("–")[0]}. First: ${first}.`, url, tag: "sess" });
+  }
+  if (ev.type === "dayend") {
+    const done = callsDoneToday(leads, now.day);
+    return notifyAll(env, { title: "📊 Today's calling summary", body: `${done.n} calls done · ${done.visits} site visits fixed · ${pend.length} calls move to tomorrow 11 AM.`, url, tag: "sum" });
+  }
+}
+
 async function handle(req, env) {
   {
     const url = new URL(req.url);
@@ -370,6 +462,20 @@ async function handle(req, env) {
     }
     if (p === "/meta/pull" && req.method === "POST") return json(await pullMeta(env));
     if (p === "/voice" && req.method === "POST") return json(await voiceNote(req, env));
+    if (p === "/push/key") return json({ ok: true, key: (JSON.parse((await setting(env, "vapid")) || "{}")).pub || "" });
+    if (p === "/push/subscribe" && req.method === "POST") {
+      const { sub, who } = await req.json();
+      if (!sub || !sub.endpoint || !sub.keys) return json({ ok: false, error: "bad sub" }, 400);
+      await env.DB.prepare("CREATE TABLE IF NOT EXISTS subs (endpoint TEXT PRIMARY KEY, p256dh TEXT NOT NULL, auth TEXT NOT NULL, who TEXT, created TEXT)").run();
+      await env.DB.prepare("INSERT OR REPLACE INTO subs(endpoint,p256dh,auth,who,created) VALUES(?,?,?,?,?)").bind(sub.endpoint, sub.keys.p256dh, sub.keys.auth, who || "", nowIso()).run();
+      return json({ ok: true });
+    }
+    if (p === "/push/test" && req.method === "POST") {
+      const r = await notifyAll(env, { title: "🔔 Olivetree reminders are on", body: "You'll get calling-session reminders at 11:00, 2:30 and 7:15, and the WhatsApp list at 7 AM.", url: "./closing.html", tag: "test" });
+      return json({ ok: true, ...r });
+    }
+    if (p === "/push/run" && req.method === "POST") { const b = await req.json().catch(() => ({})); return json({ ok: true, result: await runSchedule(env, b) }); }
+    if (p === "/session" ) { const now = istParts(); const leads = (await env.DB.prepare("SELECT data FROM leads").all()).results.map((r) => JSON.parse(r.data)); return json({ ok: true, now, pending: pendingCalls(leads, now).length, done: callsDoneToday(leads, now.day) }); }
     if (p === "/drafts" && req.method === "POST") return json(await drafts(req, env));
     if (p === "/settings" && req.method === "GET") return json({ ok: true, reels: await setting(env, "reels") });
     if (p === "/settings" && req.method === "POST") {
