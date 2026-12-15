@@ -441,6 +441,20 @@ async function handle(req, env) {
       for (const it of items) results.push(await upsertInbound(env.DB, it));
       return json({ ok: true, results });
     }
+    if (p === "/reels/sync" && req.method === "POST") {
+      const ik = await ingestKey(env);
+      if (!ik || url.searchParams.get("key") !== ik) return json({ ok: false, error: "key" }, 403);
+      const { reels = [] } = await req.json().catch(() => ({}));
+      await env.DB.prepare("CREATE TABLE IF NOT EXISTS reels (permalink TEXT PRIMARY KEY, caption TEXT, ts TEXT)").run();
+      let n = 0;
+      for (const r of reels) {
+        if (!r.permalink || !/instagram\.com\/reel\//.test(r.permalink)) continue;
+        await env.DB.prepare("INSERT INTO reels(permalink,caption,ts) VALUES(?,?,?) ON CONFLICT(permalink) DO UPDATE SET caption=excluded.caption, ts=excluded.ts")
+          .bind(r.permalink.split("?")[0], String(r.caption || "").slice(0, 600), r.timestamp || r.ts || "").run();
+        n++;
+      }
+      return json({ ok: true, saved: n });
+    }
     if (p === "" || p === "/") return json({ ok: true, app: "olivetree-closing-desk" });
 
     // ---- PIN-protected ----
@@ -510,6 +524,11 @@ async function handle(req, env) {
     if (p === "/push/run" && req.method === "POST") { const b = await req.json().catch(() => ({})); return json({ ok: true, result: await runSchedule(env, b) }); }
     if (p === "/session" ) { const now = istParts(); const leads = (await env.DB.prepare("SELECT data FROM leads").all()).results.map((r) => JSON.parse(r.data)); return json({ ok: true, now, pending: pendingCalls(leads, now).length, done: callsDoneToday(leads, now.day) }); }
     if (p === "/drafts" && req.method === "POST") return json(await drafts(req, env));
+    if (p === "/reels" && req.method === "GET") {
+      await env.DB.prepare("CREATE TABLE IF NOT EXISTS reels (permalink TEXT PRIMARY KEY, caption TEXT, ts TEXT)").run();
+      const r = await env.DB.prepare("SELECT permalink, caption, ts FROM reels ORDER BY ts DESC LIMIT 200").all();
+      return json({ ok: true, reels: r.results });
+    }
     if (p === "/settings" && req.method === "GET") return json({ ok: true, reels: await setting(env, "reels") });
     if (p === "/settings" && req.method === "POST") {
       const b = await req.json();
