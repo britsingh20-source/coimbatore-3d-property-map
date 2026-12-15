@@ -52,11 +52,13 @@ jobs:
           [vars]
           FRONTEND_ORIGIN = "https://britsingh20-source.github.io"
           [triggers]
-          crons = ["* * * * *"]
+          # Instagram comment polling switched OFF (Bright, 15 Dec 2026) - not using comment lead capture now.
+          # To switch back on: change to crons = ["*/15 * * * *"]
+          crons = []
           [[d1_databases]]
           binding = "DB"
           database_name = "${DB_NAME}"
           database_id = "${DB_ID}"
           EOF
           npx wrangler deploy --config wrangler.instagram-poll.toml
-          echo 'Instagram fallback now polls approximately every 10 seconds.'
+          echo 'Instagram comment polling is OFF (no cron).'
