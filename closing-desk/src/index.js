@@ -195,7 +195,7 @@ budget: Below 3 L | 3–5 L | 5–8 L | 8–12 L | 12 L+ | Not told
 decision: Decides alone | With spouse | Whole family | Someone else decides
 others: Only us | Talking to 1–2 others | Comparing many
 lostReason: Budget too high | Already gave to someone | Doing it themselves | Plan dropped / postponed | Location too far
-area: Within 12 km | Outside 12 km   (Coimbatore city within ~12 km of Gandhipuram = Within 12 km)
+area: Coimbatore | Rest of Tamil Nadu | Outside Tamil Nadu   (Coimbatore city and suburbs = Coimbatore)
 areaName: area / locality name
 visitDate: YYYY-MM-DD only if a site visit was agreed
 visitTime: HH:MM 24-hour if a time was said
