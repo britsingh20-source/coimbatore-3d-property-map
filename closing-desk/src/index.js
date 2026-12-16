@@ -341,6 +341,7 @@ function callsDoneToday(leads, day) {
 /** Decide what (if anything) to announce at this minute. */
 function sessionEvent(min) {
   if (min === 7 * 60) return { type: "wa" };
+  if (min === 10 * 60 || min === 17 * 60) return { type: "owed" };
   for (let i = 0; i < SESS.length; i++) {
     const x = SESS[i];
     if (min >= x.s && min < x.e && (min - x.s) % 30 === 0) return { type: min === x.s ? "start" : "nudge", i };
@@ -365,6 +366,23 @@ async function notifyAll(env, data) {
   return { sent, codes };
 }
 
+/* Work we owe customers (same rules as closing.html owed()) */
+function owedList(leads, day) {
+  const add = (n, from) => { const d = new Date(from + "T00:00:00Z"); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+  const QUOTED = ["Quote Sent", "Negotiation", "Won"], out = [];
+  for (const l of leads) {
+    if (["Won", "Lost"].includes(l.stage)) continue;
+    const dv = l.dv || {}, name = l.name || l.phone;
+    if (l.stage === "Site Visit Fixed" && l.visitDate && l.visitDate < day) out.push({ name, t: "visit date passed — mark done or reschedule", due: l.visitDate });
+    if (l.nextFollowUp && l.nextFollowUp > add(7, day)) continue;
+    if (!(l.stage === "Site Visit Done" || dv.visitDone)) continue;
+    const vd = dv.visitDone || (l.history || []).filter((h) => /site visit done/i.test(h.outcome || "")).map((h) => istParts(new Date(h.at)).day).sort().pop() || l.visitDate || day;
+    if (!dv.quoteSent && !QUOTED.includes(l.stage)) out.push({ name, t: dv.quoteReady ? "quote READY, not sent" : "quote due", due: add(2, vd), ready: !!dv.quoteReady });
+    if (!dv.d3Sent && !dv.d3Skip) out.push({ name, t: dv.d3Ready ? "3D READY, not sent" : "3D due", due: add(4, vd), ready: !!dv.d3Ready });
+  }
+  return out.sort((a, b) => (b.ready ? 1 : 0) - (a.ready ? 1 : 0) || a.due.localeCompare(b.due));
+}
+
 async function runSchedule(env, force) {
   const now = istParts();
   const ev = force ? { type: force.type, i: force.i ?? Math.max(0, sessOrderAt(now.min)) } : sessionEvent(now.min);
@@ -375,6 +393,13 @@ async function runSchedule(env, force) {
   const url = "./closing.html";
   if (ev.type === "wa") {
     return notifyAll(env, { title: "💬 Morning WhatsApp is ready", body: "Your hot & warm customers are waiting for today's message. Tap to send.", url: url + "#wa", tag: "wa" });
+  }
+  if (ev.type === "owed") {
+    const rows = owedList(leads, now.day);
+    const urgent = rows.filter((r) => r.ready || r.due <= now.day);
+    if (!urgent.length) return null;
+    const top = urgent.slice(0, 3).map((r) => `${r.ready ? "🟠" : "🔴"} ${r.name}: ${r.t}`).join("\n");
+    return notifyAll(env, { title: `📦 ${urgent.length} customer${urgent.length > 1 ? "s are" : " is"} waiting on us`, body: top, url, tag: "owed" });
   }
   const x = SESS[ev.i];
   if (ev.type === "start" || ev.type === "nudge") {
