@@ -177,6 +177,7 @@ export default {
     if (m % 30 === 0) ctx.waitUntil(pullMeta(env).catch(() => {}));
     if (m % 15 === 0) ctx.waitUntil(syncAudience(env).catch(() => {}));
     ctx.waitUntil(runSchedule(env).catch(() => {}));
+    if (m >= 10 * 60 && m <= 21 * 60 && m % 15 === 0) ctx.waitUntil(visitChecks(env, m).catch(() => {}));
   },
 };
 
@@ -381,6 +382,30 @@ function owedList(leads, day) {
     if (!dv.d3Sent && !dv.d3Skip) out.push({ name, t: dv.d3Ready ? "3D READY, not sent" : "3D due", due: add(4, vd), ready: !!dv.d3Ready });
   }
   return out.sort((a, b) => (b.ready ? 1 : 0) - (a.ready ? 1 : 0) || a.due.localeCompare(b.due));
+}
+
+/* Site-visit check: 1 hour after each visit time, ask "Was the visit done?"; at 7 PM list any still unconfirmed */
+async function visitChecks(env, m) {
+  const now = istParts();
+  const leads = (await env.DB.prepare("SELECT data FROM leads").all()).results.map((r) => JSON.parse(r.data));
+  const todays = leads.filter((l) => l.stage === "Site Visit Fixed" && l.visitDate === now.day);
+  if (!todays.length) return null;
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS touches (k TEXT PRIMARY KEY, data TEXT NOT NULL)").run();
+  const url = "./closing.html";
+  for (const l of todays) {
+    if (!l.visitTime) continue;
+    const [h, mi] = l.visitTime.split(":").map(Number);
+    if (now.min < h * 60 + (mi || 0) + 60) continue;
+    const k = `vc:${l.id}:${now.day}`;
+    if (await env.DB.prepare("SELECT k FROM touches WHERE k=?").bind(k).first()) continue;
+    await env.DB.prepare("INSERT OR REPLACE INTO touches(k,data) VALUES(?,?)").bind(k, "1").run();
+    await notifyAll(env, { title: `🏠 Was the site visit with ${l.name || l.phone} done?`, body: `Visit was at ${l.visitTime}${l.areaName ? " · " + l.areaName : ""}. Tap: ✅ Done or 📅 Reschedule.`, url: url + "#vc=" + encodeURIComponent(l.id), tag: "vc-" + l.id });
+  }
+  if (m === 19 * 60) {
+    const names = todays.map((l) => `${l.name || l.phone}${l.areaName ? " (" + l.areaName + ")" : ""}`);
+    return notifyAll(env, { title: `🏠 ${todays.length} site visit${todays.length > 1 ? "s" : ""} today not confirmed`, body: names.slice(0, 4).join(", ") + ". Done or reschedule?", url, tag: "vc-day" });
+  }
+  return null;
 }
 
 async function runSchedule(env, force) {
