@@ -519,6 +519,11 @@ async function handle(req, env) {
       const { lead } = await req.json();
       if (!lead) return json({ ok: false, error: "no lead" }, 400);
       lead.phone = normPhone(lead.phone);
+      if (lead._new) { // created on the phone while the server was down
+        delete lead._new;
+        const dup = lead.phone && (await getLeadByPhone(env.DB, lead.phone));
+        if (dup && dup.id !== lead.id) return json({ ok: false, error: "duplicate", lead: dup }, 409);
+      }
       if (!lead.id) {
         const dup = lead.phone && (await getLeadByPhone(env.DB, lead.phone));
         if (dup) return json({ ok: false, error: "duplicate", lead: dup }, 409);
